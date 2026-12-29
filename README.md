@@ -25,3 +25,17 @@ indicates an input, configuration or analysis failure.
 See [scope and configuration](documentation/designs/analysis.md),
 [tool comparison](documentation/evaluation.md) and
 [packaging](documentation/designs/releases.md).
+
+## Ignore one recommendation
+
+Put the comment on the reported line or immediately above it. KT101 points
+to the unpacking assignment. KT102 points to the first forwarding call.
+
+```python
+name, version, location = lookup()  # noqa: KT101
+results = _collect(options)  # keep-together: ignore[KT102]
+```
+
+Both forms accept either code. Use `--no-inline-ignores` to audit comments,
+`--ignore KT102` for one run, or [per-file ignores](documentation/designs/analysis.md#policy)
+for a persistent exception.

@@ -38,25 +38,71 @@ fn edits_do_not_trigger_the_other_rule() {
 }
 
 #[test]
-fn suppressions_and_failure_modes() {
+fn inline_ignores_are_scoped_to_the_reported_line_and_rule() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sample.py");
     let file = path.to_str().unwrap();
-    let sample = include_str!("fixtures/warning/package.py");
-    for directive in ["# noqa: KT101", "# keep-together: ignore[KT101]"] {
-        fs::write(
-            &path,
-            sample.replace("= lookup()", &format!("= lookup()  {directive}")),
-        )
-        .unwrap();
-        assert!(run(&["--strict", file]).status.success());
-        assert_eq!(
-            run(&["--strict", "--no-inline-ignores", file])
-                .status
-                .code(),
-            Some(1)
-        );
+    for (sample, anchor, code, other) in [
+        (
+            include_str!("fixtures/warning/package.py"),
+            "name, version, location = lookup()",
+            "KT101",
+            "KT102",
+        ),
+        (
+            include_str!("fixtures/warning/search.py"),
+            "results = _collect(options)",
+            "KT102",
+            "KT101",
+        ),
+        (
+            include_str!("fixtures/warning/conflict.py"),
+            "_show(options, package, version)",
+            "KT102",
+            "KT101",
+        ),
+    ] {
+        let check = |source: &str, extra: &[&str], visible: bool| {
+            fs::write(&path, source).unwrap();
+            let mut args = vec!["--strict", file];
+            args.extend_from_slice(extra);
+            let output = run(&args);
+            assert_eq!(
+                output.status.code(),
+                Some(i32::from(visible)),
+                "{source} {extra:?} {output:?}"
+            );
+            let findings: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(findings.len(), usize::from(visible));
+            if visible {
+                assert_eq!(findings[0]["code"], code);
+            }
+        };
+        for comment in [
+            format!("# noqa: {code}"),
+            format!("# keep-together: ignore[{code}]"),
+        ] {
+            let trailing = sample.replacen(anchor, &format!("{anchor}  {comment}"), 1);
+            check(&trailing, &[], false);
+            check(&trailing, &["--no-inline-ignores"], true);
+            check(&trailing.replace(code, other), &[], true);
+            check(
+                &sample.replacen(anchor, &format!("{comment}\n    {anchor}"), 1),
+                &[],
+                false,
+            );
+            check(&format!("{comment}\n{sample}"), &[], true);
+        }
+        check(sample, &["--ignore", code], false);
+        check(sample, &["--ignore", other], true);
     }
+}
+
+#[test]
+fn configuration_and_failure_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.py");
+    let file = path.to_str().unwrap();
     fs::write(&path, "invalid (").unwrap();
     assert_eq!(run(&[file]).status.code(), Some(2));
     fs::write(
