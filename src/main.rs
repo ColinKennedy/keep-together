@@ -64,20 +64,44 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             ruff_python_parser::parse_module(&source).map_err(|e| format!("{display}: {e}"))?;
         let suppress =
             config::Suppressions::read(ignored, policy.no_inline_ignores, &source, parsed.tokens());
-        analysis::review(&parsed.syntax().body, &source, |line, code, message| {
-            if !suppress.at(line).contains(code) {
-                findings.push(Finding {
-                    path: display.clone(),
-                    line,
-                    code,
-                    severity: if cli.strict { "error" } else { "warning" },
-                    message,
-                });
+        // Deduplicate only after applying inline ignores. Prefer the earliest
+        // unsuppressed caller, even when names sort in a different order.
+        let mut boundaries = BTreeMap::new();
+        analysis::review(
+            &parsed.syntax().body,
+            &source,
+            |line, code, message, key| {
+                if !suppress.at(line).contains(code) {
+                    let entry = boundaries.entry((code, key)).or_insert_with(Vec::new);
+                    entry.push(Finding {
+                        path: display.clone(),
+                        line,
+                        code,
+                        severity: if cli.strict { "error" } else { "warning" },
+                        message,
+                    });
+                }
+            },
+        );
+        for mut examples in boundaries.into_values() {
+            examples.sort_by_key(|f| f.line);
+            let mut first = examples.remove(0);
+            if !examples.is_empty() {
+                let lines = examples
+                    .iter()
+                    .map(|f| f.line.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let label = if examples.len() == 1 { "line" } else { "lines" };
+                first.message.push_str(&format!(
+                    " Same helper inputs also passed on {label} {lines}."
+                ));
             }
-        });
+            findings.push(first);
+        }
     }
 
-    findings.sort_by(|a, b| a.path.cmp(&b.path));
+    findings.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
     if cli.json {
         println!(
             "{}",

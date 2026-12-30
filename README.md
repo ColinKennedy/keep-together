@@ -35,6 +35,9 @@ def report(lookup):
     return _key(package)
 ```
 
+KT101 also checks [adjacent function parameters](tests/fixtures/warning/coordinates.py)
+when every use passes the same group unchanged to two or more helpers.
+
 ## KT102 · Give each helper only the fields it uses
 
 [Before](tests/fixtures/warning/search.py), search and rendering both
@@ -80,6 +83,11 @@ def _render(output_format, results):
     return (output_format, results)
 ```
 
+Two helpers reading different fields directly is common for a single
+[domain object](tests/fixtures/good/domain.py). KT102 looks for a forwarding
+step like `_collect`, at least three distinct helpers, or a conflict with KT101.
+Repeated calls to the same helper inputs share one diagnostic per file.
+
 When both rules apply to the [same calls](tests/fixtures/warning/conflict.py),
 KT102 takes priority so grouping keeps unrelated fields out of each helper.
 
@@ -98,7 +106,7 @@ See [scope and configuration](documentation/designs/analysis.md),
 ## Ignore one recommendation
 
 Put the comment on the reported line or immediately above it. KT101 points
-to the unpacking assignment. KT102 points to the first forwarding call.
+to the unpacking assignment or function definition. KT102 points to the first forwarding call.
 
 ```python
 name, version, location = lookup()  # noqa: KT101

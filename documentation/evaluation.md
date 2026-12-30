@@ -8,10 +8,38 @@ include a value that is already too broad. In
 three arguments. The [revised calls](../tests/fixtures/good/conflict.py)
 supply the individual fields. Neither rule asks to reverse that change.
 
+## What changed on 36 checkouts
+
+The release binary produced eight recommendations on version 0.1.0.
+The revised rules produced one on the same scan targets. All eight
+original findings were KT102. Manual review favored one edit.
+
+| Pattern | 0.1.0 | Revised | Review |
+| --- | ---: | ---: | --- |
+| Two helpers read different parts of a report | 1 | 0 | Keep the report intact. Each helper chooses fields at runtime. |
+| Four tests call the same pair of result accessors | 4 | 0 | Keep the accessors. They hide how results are represented. |
+| Two pairs of checks inspect contracts or module rules | 2 | 0 | Keep the objects. Expanding each call would spread knowledge of their fields. |
+| Six validators each read a separate configuration section | 1 | 1 | Consider passing the section each validator owns. Check optional values and validation order. |
+
+These are the cases used to choose the new thresholds. They check that
+the change addresses known noise. They cannot estimate precision on unseen
+projects. Neither version found KT101 in the sample. Adjacent forwarded
+parameters are covered by [a constructed example](../tests/fixtures/warning/coordinates.py).
+Evidence for using this rule in required CI remains limited.
+
+We ran `keep-together --isolated --no-inline-ignores --json PATH` on Windows.
+The sample includes 30 local Python checkouts and the source directories
+of CPython v3.13.2, Django 5.2, Flask 3.1.0, pandas v2.2.3, pytest 8.3.5
+and Requests v2.32.3. The six tagged checkouts exclude test and tests
+directories. Three local runs needed narrower scopes because of invalid
+Python or template placeholders. One excludes tests and imports_example.py,
+one excludes tests, and one excludes templates. All other local scans
+include tests. Local working trees and ignore files can change.
+
 ## Tested on the same examples
 
-We ran each tool on separate copies of the three [warning](../tests/fixtures/warning)
-and three [good](../tests/fixtures/good) files on Windows. The table gives
+We ran each tool on separate [warning](../tests/fixtures/warning)
+and [good](../tests/fixtures/good) versions of the three files listed below on Windows. The table gives
 the actual findings by warning file. All four runs were silent on the good files.
 
 | Tool and configuration | package.py | search.py | conflict.py |
