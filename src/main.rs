@@ -85,10 +85,21 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         );
     } else {
         for f in &findings {
-            println!(
-                "{}:{}: {} {} {}",
-                f.path, f.line, f.severity, f.code, f.message
-            );
+            println!("{}:{}: {} {}", f.path, f.line, f.severity, f.code);
+            for sentence in f.message.split_inclusive(". ") {
+                let mut line = String::new();
+                for word in sentence.split_whitespace() {
+                    if !line.is_empty() && line.len() + 1 + word.len() > 76 {
+                        println!("    {line}");
+                        line.clear();
+                    }
+                    if !line.is_empty() {
+                        line.push(' ');
+                    }
+                    line.push_str(word);
+                }
+                println!("    {line}");
+            }
         }
     }
     Ok(ExitCode::from(u8::from(cli.strict && !findings.is_empty())))

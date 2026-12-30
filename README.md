@@ -17,7 +17,11 @@ def report(lookup):
 
 ```console
 $ keep-together tests/fixtures/warning/package.py
-tests/fixtures/warning/package.py:2: warning KT101 name, version, location come from one call and travel together to _display:3, _key:4. Consider an existing named result. Check positional order and test each consumer.
+tests/fixtures/warning/package.py:2: warning KT101
+    name, version, location come from one call and travel together to
+    _display:3, _key:4.
+    Consider an existing named result.
+    Check positional order and test each consumer.
 ```
 
 [After](tests/fixtures/good/package.py), the helpers read fields by name.
@@ -56,7 +60,11 @@ def _render(settings, results):
 
 ```console
 $ keep-together tests/fixtures/warning/search.py
-tests/fixtures/warning/search.py:2: warning KT102 run(options) -> _collect:2 -> _search:7 reads paths, recursive. run(options) -> _render:3 reads format. Pass each consumer only its fields, keeping related values together. Check access timing and test each path.
+tests/fixtures/warning/search.py:2: warning KT102
+    run(options) -> _collect:2 -> _search:7 reads paths, recursive.
+    run(options) -> _render:3 reads format.
+    Pass each consumer only its fields, keeping related values together.
+    Check access timing and test each path.
 ```
 
 [After](tests/fixtures/good/search.py), `options.search` holds the paths
@@ -100,3 +108,17 @@ results = _collect(options)  # keep-together: ignore[KT102]
 Both forms accept either code. Use `--no-inline-ignores` to audit comments,
 `--ignore KT102` for one run, or [per-file ignores](documentation/designs/analysis.md#policy)
 for a persistent exception.
+
+In `pyproject.toml`, a directory covers its descendants. Paths containing
+`/` are relative to the configuration file. Use `*` within a path component
+and `**` across directories.
+
+```toml
+[tool.keep-together]
+exclude = ["generated"]
+
+[tool.keep-together.lint.per-file-ignores]
+"src/package.py" = ["KT101"]
+"src/legacy" = ["KT"]
+"tests/**/test_*.py" = ["KT102"]
+```

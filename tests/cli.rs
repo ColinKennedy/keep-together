@@ -137,3 +137,96 @@ fn uncertain_or_independent_flows_abstain() {
         assert!(run(&["--strict", path.to_str().unwrap()]).status.success());
     }
 }
+
+#[test]
+fn text_indents_every_detail_and_keeps_the_header_separate() {
+    for case in ["package", "search"] {
+        let path = format!("tests/fixtures/warning/{case}.py");
+        let readme = include_str!("../README.md").replace("\r\n", "\n");
+        let example = readme
+            .split_once(&format!("$ keep-together {path}\n"))
+            .unwrap()
+            .1
+            .split_once("\n```")
+            .unwrap()
+            .0;
+        let (header, details) = example.split_once('\n').unwrap();
+        assert!(header.ends_with(if case == "package" {
+            "warning KT101"
+        } else {
+            "warning KT102"
+        }));
+        assert!(
+            details
+                .lines()
+                .all(|line| line.starts_with("    ") && line.len() <= 80)
+        );
+        for strict in [false, true] {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_keep-together"));
+            if strict {
+                command.arg("--strict");
+            }
+            let output = command.arg(&path).output().unwrap();
+            assert_eq!(output.status.code(), Some(i32::from(strict)));
+            let expected = if strict {
+                example.replace(": warning KT", ": error KT")
+            } else {
+                example.to_owned()
+            };
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                format!("{expected}\n")
+            );
+        }
+    }
+}
+
+#[test]
+fn pyproject_matches_files_directories_and_recursive_globs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("pyproject.toml"),
+        r#"
+[tool.keep-together]
+exclude = ["generated"]
+
+[tool.keep-together.lint.per-file-ignores]
+"src/package.py" = ["KT101"]
+"src/legacy" = ["KT"]
+"tests/**/test_*.py" = ["KT102"]
+"#,
+    )
+    .unwrap();
+    let group = include_str!("fixtures/warning/package.py");
+    let split = include_str!("fixtures/warning/search.py");
+    for (relative, source) in [
+        ("src/generated/deep/invalid.py", "invalid ("),
+        ("src/package.py", group),
+        ("src/legacy/deep/render.py", split),
+        ("tests/test_root.py", split),
+        ("tests/unit/internal/test_search.py", split),
+        ("tests/unit/test_group.py", group),
+        ("src/nested/package.py", group),
+        ("tests/unit/search.py", split),
+    ] {
+        let file = root.join(relative);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, source).unwrap();
+    }
+    let output = run(&["--strict", root.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let results: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(results.len(), 3);
+    for (result, path, code) in [
+        (&results[0], "src/nested/package.py", "KT101"),
+        (&results[1], "tests/unit/search.py", "KT102"),
+        (&results[2], "tests/unit/test_group.py", "KT101"),
+    ] {
+        assert_eq!(result["code"], code);
+        assert_eq!(
+            std::path::Path::new(result["path"].as_str().unwrap()),
+            root.join(path)
+        );
+    }
+}
