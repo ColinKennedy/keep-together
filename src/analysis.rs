@@ -20,11 +20,17 @@ struct Edge<'a> {
     arity: usize,
 }
 
+struct Group<'a> {
+    at: TextSize,
+    names: Vec<&'a str>,
+    unpacked: bool,
+}
+
 #[derive(Default)]
 struct Function<'a> {
     params: Vec<&'a str>,
     usage: BTreeMap<&'a str, Usage<'a>>,
-    groups: Vec<(TextSize, Vec<&'a str>)>,
+    groups: Vec<Group<'a>>,
     ambiguous: bool,
 }
 
@@ -55,7 +61,11 @@ impl<'a> Visitor<'a> for Function<'a> {
                     && t.elts.len() >= 3
                     && let Some(names) = t.elts.iter().map(name).collect::<Option<Vec<_>>>()
                 {
-                    self.groups.push((s.start(), names));
+                    self.groups.push(Group {
+                        at: s.start(),
+                        names,
+                        unpacked: true,
+                    });
                 }
             }
             _ => {}
@@ -114,6 +124,33 @@ impl<'a> Visitor<'a> for Function<'a> {
     }
 }
 
+// Adjacent parameters form a candidate only when all reads travel together.
+// Break the run at any independent use, reordering or reassignment.
+impl<'a> Function<'a> {
+    fn parameter_groups(&mut self, at: TextSize) {
+        let adjacent = |left: &&str, right: &&str| {
+            let Some((a, b)) = self.usage.get(left).zip(self.usage.get(right)) else {
+                return false;
+            };
+            let forwarded = |u: &Usage| u.writes == 0 && u.reads >= 2 && u.calls.len() == u.reads;
+            forwarded(a)
+                && forwarded(b)
+                && a.calls.len() == b.calls.len()
+                && a.calls
+                    .iter()
+                    .zip(&b.calls)
+                    .all(|(x, y)| x.at == y.at && x.index + 1 == y.index)
+        };
+        for run in self.params.chunk_by(adjacent).filter(|run| run.len() >= 3) {
+            self.groups.push(Group {
+                at,
+                names: run.to_vec(),
+                unpacked: false,
+            });
+        }
+    }
+}
+
 type Index<'a> = BTreeMap<&'a str, Function<'a>>;
 
 fn resolve<'a>(
@@ -140,7 +177,12 @@ impl<'a> Evidence<'a> {
     fn line(&self, at: TextSize) -> usize {
         1 + self.lines.partition_point(|&n| n < usize::from(at))
     }
-    fn group(&self, f: &Function, at: TextSize, names: &[&str]) -> Option<String> {
+    fn group(&self, f: &Function, group: &Group) -> Option<String> {
+        let Group {
+            at,
+            names,
+            unpacked,
+        } = group;
         let first = f.usage.get(names[0])?;
         let consumers = first
             .calls
@@ -152,11 +194,14 @@ impl<'a> Evidence<'a> {
         }
         for (offset, n) in names.iter().enumerate() {
             let u = f.usage.get(n)?;
-            if u.writes != 1 || u.reads != first.calls.len() || u.calls.len() != u.reads {
+            if u.writes != usize::from(*unpacked)
+                || u.reads != first.calls.len()
+                || u.calls.len() != u.reads
+            {
                 return None;
             }
             for (&e, start) in u.calls.iter().zip(&first.calls) {
-                if e.at <= at || e.at != start.at || e.index != start.index + offset {
+                if e.at <= *at || e.at != start.at || e.index != start.index + offset {
                     return None;
                 }
                 resolve(&self.index, f, e)?;
@@ -168,6 +213,12 @@ impl<'a> Evidence<'a> {
             .map(|e| format!("{}:{}", e.target, self.line(e.at)))
             .collect::<Vec<_>>()
             .join(", ");
+        if !unpacked {
+            return Some(format!(
+                "{} travel unchanged from the signature to {calls}. Check whether these parameters represent one concept before grouping them. Preserve public callers and test both helpers.",
+                names.join(", ")
+            ));
+        }
         Some(format!(
             "{} come from one call and travel together to {calls}. Consider an existing named result. Check positional order and test each consumer.",
             names.join(", ")
@@ -208,8 +259,27 @@ impl<'a> Evidence<'a> {
         Some(())
     }
 
-    fn split(&self, owner: &str, f: &Function, n: &str, u: &Usage) -> Option<String> {
+    fn split(
+        &self,
+        owner: &str,
+        f: &Function,
+        n: &str,
+        u: &Usage,
+        conflicts: bool,
+    ) -> Option<String> {
         if u.calls.len() < 2 || u.writes > usize::from(!f.params.contains(&n)) {
+            return None;
+        }
+        // Two projections of a domain object often belong together. Look
+        // for wider fan-out, forwarding, or an otherwise viable KT101.
+        let mut targets = BTreeSet::new();
+        let mut forwarded = false;
+        for &edge in &u.calls {
+            let (_, usage) = resolve(&self.index, f, edge)?;
+            targets.insert(edge.target);
+            forwarded |= !usage.calls.is_empty();
+        }
+        if targets.len() < 2 || (!conflicts && !forwarded && targets.len() < 3) {
             return None;
         }
         let mut leaves = BTreeMap::new();
@@ -235,7 +305,17 @@ impl<'a> Evidence<'a> {
     }
 }
 
-pub fn review(body: &[Stmt], source: &str, mut emit: impl FnMut(usize, &'static str, String)) {
+pub type Boundary<'a> = (usize, BTreeSet<(&'a str, usize)>);
+
+fn boundary<'a>(u: &Usage<'a>, width: usize) -> Boundary<'a> {
+    (width, u.calls.iter().map(|e| (e.target, e.index)).collect())
+}
+
+pub fn review<'a>(
+    body: &'a [Stmt],
+    source: &str,
+    mut emit: impl FnMut(usize, &'static str, String, Boundary<'a>),
+) {
     let mut index = Index::new();
     let mut seen = BTreeSet::new();
     for stmt in body {
@@ -266,6 +346,7 @@ pub fn review(body: &[Stmt], source: &str, mut emit: impl FnMut(usize, &'static 
             f.visit_stmt(s);
         }
         if !f.ambiguous {
+            f.parameter_groups(def.start());
             index.insert(key, f);
         }
     }
@@ -275,25 +356,42 @@ pub fn review(body: &[Stmt], source: &str, mut emit: impl FnMut(usize, &'static 
     };
     for (owner, f) in &evidence.index {
         // A narrower input takes priority over bundling values through the same calls.
+        let groups: Vec<_> = f
+            .groups
+            .iter()
+            .filter_map(|g| evidence.group(f, g).map(|msg| (g, msg)))
+            .collect();
+        let grouped: BTreeSet<_> = groups
+            .iter()
+            .flat_map(|(g, _)| g.names.iter().copied())
+            .collect();
         let mut claimed = BTreeSet::new();
         for (n, u) in &f.usage {
             if !f.params.contains(n) && u.writes != 1 {
                 continue;
             }
-            if let Some(message) = evidence.split(owner, f, n, u)
+            if let Some(message) = evidence.split(owner, f, n, u, grouped.contains(n))
                 && u.calls.iter().all(|e| !claimed.contains(&e.at))
             {
                 claimed.extend(u.calls.iter().map(|e| e.at));
-                emit(evidence.line(u.calls[0].at), "KT102", message);
+                emit(
+                    evidence.line(u.calls[0].at),
+                    "KT102",
+                    message,
+                    boundary(u, 1),
+                );
             }
         }
-        for (at, names) in &f.groups {
-            if let Some(message) = evidence.group(f, *at, names) {
-                let calls = &f.usage[names[0]].calls;
-                if calls.iter().all(|e| !claimed.contains(&e.at)) {
-                    claimed.extend(calls.iter().map(|e| e.at));
-                    emit(evidence.line(*at), "KT101", message);
-                }
+        for (group, message) in groups {
+            let u = &f.usage[group.names[0]];
+            if u.calls.iter().all(|e| !claimed.contains(&e.at)) {
+                claimed.extend(u.calls.iter().map(|e| e.at));
+                emit(
+                    evidence.line(group.at),
+                    "KT101",
+                    message,
+                    boundary(u, group.names.len()),
+                );
             }
         }
     }

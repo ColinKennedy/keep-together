@@ -16,12 +16,17 @@ fn both_rules_and_one_winner_per_boundary() {
     let out = run(&["tests/fixtures/warning"]);
     assert!(out.status.success());
     let results: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(results.len(), 3);
-    assert_eq!(results[0]["code"], "KT102");
-    assert_eq!(results[1]["code"], "KT101");
-    assert_eq!(results[1]["line"], 2);
-    assert_eq!(results[2]["code"], "KT102");
-    let msg = results[2]["message"].as_str().unwrap();
+    assert_eq!(results.len(), 5);
+    let codes: Vec<_> = results
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["KT102", "KT101", "KT101", "KT102", "KT102"]);
+    assert_eq!(results[1]["line"], 1);
+    assert_eq!(results[2]["line"], 2);
+    assert_eq!(results[4]["line"], 2);
+    assert!(results[4]["message"].as_str().unwrap().contains("line 8"));
+    let msg = results[3]["message"].as_str().unwrap();
     assert!(msg.contains("_collect:2 -> _search:7 reads paths, recursive"));
     assert!(msg.contains("_render:3 reads format"));
     assert_eq!(
@@ -228,5 +233,47 @@ exclude = ["generated"]
             std::path::Path::new(result["path"].as_str().unwrap()),
             root.join(path)
         );
+    }
+}
+
+#[test]
+fn ignoring_one_example_keeps_the_next_unsuppressed_caller() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("example.py");
+    let source = include_str!("fixtures/warning/validators.py");
+    fs::write(
+        &path,
+        source.replacen(
+            "_check_paths(config)",
+            "_check_paths(config)  # noqa: KT102",
+            1,
+        ),
+    )
+    .unwrap();
+    let out = run(&["--strict", path.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let reports: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0]["line"], 8);
+    assert!(
+        !reports[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("also passed")
+    );
+}
+
+#[test]
+fn independently_used_or_reordered_parameters_stay_separate() {
+    let source = include_str!("fixtures/warning/coordinates.py");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("example.py");
+    for variant in [
+        source.replace("return _distance(x, y, z)", "return _distance(x, z, y)"),
+        source.replace("return _distance", "print(z)\n    return _distance"),
+        source.replace("return _distance", "x += 1\n    return _distance"),
+    ] {
+        fs::write(&path, variant).unwrap();
+        assert!(run(&["--strict", path.to_str().unwrap()]).status.success());
     }
 }

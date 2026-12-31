@@ -8,12 +8,17 @@ callee name is the line of the call.
 
 ## Evidence and arbitration
 
-- KT101 starts with three or more names unpacked from one call. The names
+- KT101 starts with three or more names unpacked from one call or a run
+  of [adjacent positional parameters](../../tests/fixtures/warning/coordinates.py).
+  The names
   must appear together in the same contiguous order at every read and reach
   at least two distinct helpers. Each corresponding parameter must be read
   and never rebound. A separate use of one value cancels the suggestion.
 - KT102 starts at a parameter or a local assigned once with at least two
-  outgoing calls. Each tracked value must be forwarded directly or used
+  distinct private callees. Two direct helpers may simply represent different
+  views of a [domain object](../../tests/fixtures/good/domain.py). A finding
+  requires three or more distinct helpers, at least one further forwarding
+  step, or a valid KT101 candidate containing the object. Each tracked value must be forwarded directly or used
   solely for attribute reads. Leaf consumers must read pairwise disjoint
   sets of fields. Unknown calls, overlapping fields and direct method calls
   on the tracked object stop the trace. The search allows up to 12 edges
@@ -24,6 +29,12 @@ callee name is the line of the call.
   grouping all three values would force the display helper to depend on
   storage options. Passing the individual fields removes both signals.
   An already named result whose consumers read the same fields stays quiet.
+
+Within a file, findings share a recommendation when the rule, group size,
+private helper names and argument positions match. The earliest unsuppressed
+example supplies the detailed evidence. A list of other source lines points
+to [additional callers](../../tests/fixtures/warning/validators.py).
+Ignoring one caller leaves the others visible.
 
 ## Limits
 
@@ -61,5 +72,5 @@ select = ["KT"]
 Use `--config FILE` for a fixed policy, `--isolated` to skip discovery,
 `--ignore KT101` to suppress a rule or `--exclude generated` to skip a path.
 Put `# noqa: KT101` or `# keep-together: ignore[KT101]` on the reported line
-or immediately above it. KT102 anchors at the first forwarding call.
+or immediately above it. KT101 anchors at the assignment or function definition. KT102 anchors at the first forwarding call.
 Use `--no-inline-ignores` to audit suppressed findings.

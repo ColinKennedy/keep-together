@@ -1,6 +1,6 @@
 [package]
 name = "keep-together"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 publish = false
 description = "Review how Python values travel across private function boundaries."
